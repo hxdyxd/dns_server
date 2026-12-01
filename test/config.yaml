@@ -1,0 +1,23 @@
+mode: recursive
+upstreams: []
+timeout_seconds: 8
+listeners:
+    udp: 127.0.0.1:5335
+    tcp: 127.0.0.1:5335
+    dot: 127.0.0.1:5853
+    doh: 127.0.0.1:58443
+tls:
+    cert_file: ""
+    key_file: ""
+cache:
+    enabled: true
+    min_ttl: 30
+    max_ttl: 86400
+log:
+    enabled: true
+    retention_days: 30
+web:
+    listen: 127.0.0.1:58080
+    username: admin
+    password_hash: ""
+database: dns.db

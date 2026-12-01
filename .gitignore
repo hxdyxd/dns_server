@@ -1,0 +1,27 @@
+# Binaries / build artifacts
+/dns-server
+/dns-server-*
+/config.yaml.deploy
+*.exe
+*.db
+*.db-*
+
+# Secrets & local TLS material
+deploy/web_password.txt
+**/selfsigned_*.pem
+**/*_key.pem
+**/*.key
+.env
+.env.*
+
+# Local / OS junk
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
+*.log
+
+# Screenshots may contain real client IPs / query logs
+test/*.png
+*.png
