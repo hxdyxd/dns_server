@@ -71,8 +71,9 @@ func main() {
 	}
 	log.Printf("[web] 管理后台 http://%s （用户: %s）", cfg.Web.Listen, cfg.Web.Username)
 
-	// 后台任务：缓存过期清理、日志保留天数清理
+	// 后台任务：缓存过期清理、日志保留天数清理、Cloudflare ECH 配置刷新
 	go backgroundJobs(rt, store)
+	go dnssrv.cf.Maintain()
 
 	log.Printf("dns-server %s 启动完成（模式: %s）", version, cfg.Mode)
 

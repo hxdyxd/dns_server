@@ -22,6 +22,9 @@ cache:
 log:
   enabled: true
   retention_days: 30
+security:
+  block_any: true
+  force_cf_ech: false
 web:
   listen: ":8088"
   username: admin

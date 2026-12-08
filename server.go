@@ -93,6 +93,7 @@ type DNSServer struct {
 	rt       *Runtime
 	store    *Store
 	resolver *Resolver
+	cf       *CfECH
 	stats    Stats
 
 	mu        sync.Mutex
@@ -102,7 +103,7 @@ type DNSServer struct {
 }
 
 func NewDNSServer(rt *Runtime, store *Store, resolver *Resolver) *DNSServer {
-	s := &DNSServer{rt: rt, store: store, resolver: resolver}
+	s := &DNSServer{rt: rt, store: store, resolver: resolver, cf: NewCfECH(rt)}
 	s.stats.Start = time.Now()
 	return s
 }
@@ -173,7 +174,14 @@ func (s *DNSServer) process(proto, client string, req *dns.Msg) *dns.Msg {
 		if entry, err := s.store.CacheGet(qkey); err == nil && entry != nil {
 			s.stats.CacheHit.Add(1)
 			resp := s.buildFromCache(req, entry)
-			s.logQuery(proto, client, domain, q, resp, "cache", time.Since(start))
+			source := "cache"
+			if cfg.Security.ForceCfECH {
+				ctx, cancel := context.WithTimeout(context.Background(),
+					time.Duration(cfg.TimeoutSec+3)*time.Second)
+				resp, source = s.withCfECH(ctx, req, resp, source)
+				cancel()
+			}
+			s.logQuery(proto, client, domain, q, resp, source, time.Since(start))
 			return resp
 		}
 	}
@@ -186,6 +194,10 @@ func (s *DNSServer) process(proto, client string, req *dns.Msg) *dns.Msg {
 	elapsed := time.Since(start)
 
 	if err != nil || resp == nil {
+		if alt, ok := s.applyCfECH(ctx, req, nil); ok {
+			s.logQuery(proto, client, domain, q, alt, "cf-ech", elapsed)
+			return alt
+		}
 		s.stats.Fail.Add(1)
 		m := new(dns.Msg)
 		m.SetRcode(req, dns.RcodeServerFailure)
@@ -195,7 +207,7 @@ func (s *DNSServer) process(proto, client string, req *dns.Msg) *dns.Msg {
 	}
 	resp.Id = req.Id
 
-	// 3. 写入缓存
+	// 3. 写入缓存（保存上游原始应答，ECH 注入只发生在返回给客户端时）
 	if cfg.Cache.Enabled && !resp.Truncated && q.Qtype != dns.TypeANY &&
 		(resp.Rcode == dns.RcodeSuccess || resp.Rcode == dns.RcodeNameError) {
 		if entry := s.toCacheEntry(domain, q.Qtype, resp, cfg); entry != nil {
@@ -205,7 +217,58 @@ func (s *DNSServer) process(proto, client string, req *dns.Msg) *dns.Msg {
 		}
 	}
 
+	resp, source = s.withCfECH(ctx, req, resp, source)
 	s.logQuery(proto, client, domain, q, resp, source, elapsed)
+	return resp
+}
+
+// withCfECH 在功能开启时为 Cloudflare 站点补上 ECH。缓存里仍是上游原始应答。
+func (s *DNSServer) withCfECH(ctx context.Context, req, resp *dns.Msg, source string) (*dns.Msg, string) {
+	alt, ok := s.applyCfECH(ctx, req, resp)
+	if !ok {
+		return resp, source
+	}
+	if source == "" {
+		return alt, "cf-ech"
+	}
+	return alt, source + "+cf-ech"
+}
+
+func (s *DNSServer) applyCfECH(ctx context.Context, req, resp *dns.Msg) (*dns.Msg, bool) {
+	if s.cf == nil || !s.rt.Config().Security.ForceCfECH {
+		return resp, false
+	}
+	return s.cf.Apply(ctx, req, resp, s.resolveQuiet)
+}
+
+// resolveQuiet 供 ECH 判断使用：走缓存和解析器，不记查询日志、不重复注入。
+func (s *DNSServer) resolveQuiet(ctx context.Context, name string, qtype uint16) *dns.Msg {
+	if s.resolver == nil {
+		return nil
+	}
+	fqdn := dns.Fqdn(name)
+	domain := strings.ToLower(strings.TrimSuffix(fqdn, "."))
+	qkey := domain + "|" + strconv.Itoa(int(qtype))
+	cfg := s.rt.Config()
+	if cfg.Cache.Enabled && s.store != nil {
+		if entry, err := s.store.CacheGet(qkey); err == nil && entry != nil {
+			req := new(dns.Msg)
+			req.SetQuestion(fqdn, qtype)
+			return s.buildFromCache(req, entry)
+		}
+	}
+	req := new(dns.Msg)
+	req.SetQuestion(fqdn, qtype)
+	resp, _, err := s.resolver.Resolve(ctx, req)
+	if err != nil || resp == nil {
+		return nil
+	}
+	if cfg.Cache.Enabled && s.store != nil && !resp.Truncated && qtype != dns.TypeANY &&
+		(resp.Rcode == dns.RcodeSuccess || resp.Rcode == dns.RcodeNameError) {
+		if entry := s.toCacheEntry(domain, qtype, resp, cfg); entry != nil {
+			_ = s.store.CachePut(entry)
+		}
+	}
 	return resp
 }
 
@@ -266,7 +329,7 @@ func (s *DNSServer) toCacheEntry(domain string, qtype uint16, resp *dns.Msg, cfg
 		ttl = int64(cfg.Cache.MaxTTL)
 	}
 	return &CacheEntry{
-		Key: domain + "|" + strconv.Itoa(int(qtype)),
+		Key:    domain + "|" + strconv.Itoa(int(qtype)),
 		Domain: domain, QType: dns.TypeToString[qtype], QTypeN: qtype,
 		Records: records, Rcode: resp.Rcode,
 		Expiry: now + ttl, Created: now,
@@ -295,6 +358,13 @@ func rdataSummary(rr dns.RR) string {
 		return fmt.Sprintf("%d %d %d %s", v.Priority, v.Weight, v.Port, v.Target)
 	case *dns.CAA:
 		return fmt.Sprintf("%d %s %s", v.Flag, v.Tag, v.Value)
+	case *dns.HTTPS:
+		for _, kv := range v.Value {
+			if e, ok := kv.(*dns.SVCBECHConfig); ok && len(e.ECH) > 0 {
+				return "HTTPS ech"
+			}
+		}
+		return "HTTPS"
 	default:
 		parts := strings.SplitN(rr.String(), "\t", 5)
 		if len(parts) == 5 {
@@ -313,9 +383,9 @@ func (s *DNSServer) logQuery(proto, client, domain string, q dns.Question, resp 
 		TS: time.Now().Unix(), Client: client, Proto: proto,
 		Domain: domain, QType: dns.TypeToString[q.Qtype], QTypeN: q.Qtype,
 		Rcode: resp.Rcode, RcodeStr: dns.RcodeToString[resp.Rcode],
-		Source: source,
+		Source:    source,
 		ElapsedMs: float64(elapsed.Microseconds()) / 1000.0,
-		Success:  resp.Rcode == dns.RcodeSuccess,
+		Success:   resp.Rcode == dns.RcodeSuccess,
 	}
 	for _, rr := range resp.Answer {
 		e.Answers = append(e.Answers, rdataSummary(rr))
@@ -493,7 +563,7 @@ func (s *DNSServer) dohHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/dns-message")
-	w.Header().Set("Cache-Control", "max-age=" + strconv.Itoa(int(time.Now().Unix()%300+30)))
+	w.Header().Set("Cache-Control", "max-age="+strconv.Itoa(int(time.Now().Unix()%300+30)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)
 }

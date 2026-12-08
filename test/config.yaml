@@ -16,6 +16,9 @@ cache:
 log:
     enabled: true
     retention_days: 30
+security:
+    block_any: true
+    force_cf_ech: false
 web:
     listen: 127.0.0.1:58080
     username: admin
