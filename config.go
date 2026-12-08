@@ -50,6 +50,8 @@ type WebSettings struct {
 type SecuritySettings struct {
 	// 屏蔽 ANY 查询（DNS 放大攻击防护，返回 REFUSED）
 	BlockAny bool `yaml:"block_any" json:"block_any"`
+	// ForceCfECH 对走 Cloudflare CDN 的域名强制在应答里附带 ECH。默认关闭。
+	ForceCfECH bool `yaml:"force_cf_ech" json:"force_cf_ech"`
 }
 
 type Config struct {

@@ -669,6 +669,13 @@ async function renderSettings(m){
           <div class="checkline"><input type="checkbox" id="s-blockany" ${c.security&&c.security.block_any?'checked':''}> 屏蔽 ANY 类型查询（防 DNS 放大攻击，返回 REFUSED 并记录日志）</div></div>
       </div>
     </div>
+    <div class="section"><h3>Cloudflare ECH</h3>
+      <div class="form-row">
+        <div><label>强制开启 ECH</label>
+          <div class="checkline"><input type="checkbox" id="s-cfech" ${c.security&&c.security.force_cf_ech?'checked':''}> 对走 Cloudflare CDN 的网站强制返回带 ECH 的 HTTPS 记录（默认关闭）</div></div>
+      </div>
+      <div class="hint">开启后，A / AAAA / CNAME / HTTPS 查询若落到 Cloudflare 任播地址，或 CNAME 到 *.cloudflare.net / *.cloudflare.com，应答会带上 ech 参数。HTTPS 查询直接写在应答段；其他类型写在附加段。ECH 配置从 cloudflare-ech.com 自动拉取并更新，不经过上游，避免被剥离。关闭后立即恢复原应答。</div>
+    </div>
     <div class="section"><h3>缓存</h3>
       <div class="form-row">
         <div><label>启用缓存</label><div class="checkline"><input type="checkbox" id="s-cache" ${c.cache.enabled?'checked':''}> 启用 SQLite 缓存</div></div>
@@ -739,7 +746,7 @@ async function saveConfig(btn){
       listeners:{udp:$('#s-udp').value.trim(),tcp:$('#s-tcp').value.trim(),dot:$('#s-dot').value.trim(),doh:$('#s-doh').value.trim()},
       cache:{enabled:$('#s-cache').checked,min_ttl:parseInt($('#s-minttl').value)||30,max_ttl:parseInt($('#s-maxttl').value)||86400},
       log:{enabled:$('#s-log').checked,retention_days:parseInt($('#s-retention').value)||30},
-      security:{block_any:$('#s-blockany').checked},
+      security:{block_any:$('#s-blockany').checked,force_cf_ech:$('#s-cfech').checked},
       web_listen:$('#s-weblisten').value.trim()||':8088',
       web_username:$('#s-webuser').value.trim()||'admin',
     };

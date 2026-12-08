@@ -25,6 +25,10 @@ cache:
 log:
   enabled: true
   retention_days: 30
+security:
+  block_any: true
+  # 对走 Cloudflare CDN 的域名强制附带 ECH（HTTPS 记录）。默认关闭。
+  force_cf_ech: false
 web:
   listen: ":8088"
   username: admin
