@@ -12,9 +12,15 @@ upstreams:
 timeout_seconds: 5
 listeners:
   udp: ":53"
+  udp_enabled: true
   tcp: ":53"
+  tcp_enabled: true
   dot: ":853"
+  dot_enabled: true
   doh: ":8444"
+  doh_enabled: true
+  doh_paths:
+    - /dns-query
 cache:
   enabled: true
   min_ttl: 30

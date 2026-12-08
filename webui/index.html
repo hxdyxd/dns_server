@@ -126,6 +126,8 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .toast.err{background:#dc2626;display:block}
 .upstream-row{display:grid;grid-template-columns:110px minmax(140px,1fr) minmax(120px,170px) auto auto;gap:8px;margin-bottom:8px;align-items:center}
 .upstream-row input,.upstream-row select{min-width:0}
+.path-row{display:grid;grid-template-columns:minmax(180px,1fr) auto;gap:8px;margin-bottom:8px;align-items:center}
+.path-row input{min-width:0}
 @media(max-width:900px){.upstream-row{grid-template-columns:1fr 1fr}}
 .hint{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.7}
 .section{margin-bottom:24px}
@@ -431,7 +433,7 @@ function paintDash(d){
     }
   }
   // 系统信息
-  const ls=d.listeners.map(l=>`<div class="sysline"><span class="k"><i class="ldot"></i>${l.proto.toUpperCase()}</span><span class="mono v">${esc(l.addr)}</span></div>`).join('');
+  const ls=d.listeners.map(l=>`<div class="sysline"><span class="k"><i class="ldot"></i>${l.proto.toUpperCase()}</span><span class="mono v">${esc(l.addr)}${l.paths&&l.paths.length?' '+l.paths.map(esc).join(' '):''}</span></div>`).join('');
   const memPct=d.system.mem_sys?Math.min(100,Math.round(d.system.mem_alloc/d.system.mem_sys*100)):0;
   set('#sysbox',`
     <div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;font-weight:600">⚙️ 服务与系统</div>
@@ -645,6 +647,7 @@ function toggleDetail(id){state.detailId=state.detailId===id?null:id;loadLogs()}
 async function renderSettings(m){
   const c=await api('/api/config');
   const ups=(c.upstreams&&c.upstreams.length?c.upstreams:[{protocol:'udp',address:''}]).map(u=>upstreamRow(u)).join('');
+  const dohPaths=(c.listeners.doh_paths&&c.listeners.doh_paths.length)?c.listeners.doh_paths:['/dns-query'];
   m.innerHTML=`<div class="pagehead"><h2>系统设置</h2></div>
   <div class="panel">
     <div class="section"><h3>解析模式</h3>
@@ -691,12 +694,16 @@ async function renderSettings(m){
     </div>
     <div class="section"><h3>监听端口</h3>
       <div class="form-row">
-        <div><label>UDP 监听</label><input id="s-udp" value="${esc(c.listeners.udp)}" placeholder=":53，留空禁用"></div>
-        <div><label>TCP 监听</label><input id="s-tcp" value="${esc(c.listeners.tcp)}" placeholder=":53，留空禁用"></div>
-        <div><label>DoT (TLS) 监听</label><input id="s-dot" value="${esc(c.listeners.dot)}" placeholder=":853，留空禁用"></div>
-        <div><label>DoH (HTTPS) 监听</label><input id="s-doh" value="${esc(c.listeners.doh)}" placeholder=":8444，留空禁用"></div>
+        <div><label class="checkline"><input type="checkbox" id="s-udp-on" ${c.listeners.udp_enabled?'checked':''}> UDP 监听</label><input id="s-udp" value="${esc(c.listeners.udp)}" placeholder=":53"></div>
+        <div><label class="checkline"><input type="checkbox" id="s-tcp-on" ${c.listeners.tcp_enabled?'checked':''}> TCP 监听</label><input id="s-tcp" value="${esc(c.listeners.tcp)}" placeholder=":53"></div>
+        <div><label class="checkline"><input type="checkbox" id="s-dot-on" ${c.listeners.dot_enabled?'checked':''}> DoT (TLS) 监听</label><input id="s-dot" value="${esc(c.listeners.dot)}" placeholder=":853"></div>
+        <div><label class="checkline"><input type="checkbox" id="s-doh-on" ${c.listeners.doh_enabled?'checked':''}> DoH (HTTPS) 监听</label><input id="s-doh" value="${esc(c.listeners.doh)}" placeholder=":8444"></div>
       </div>
-      <div class="hint">修改监听地址后保存将自动重启监听器（不中断 Web 访问）。DoH 服务路径为 <b>/dns-query</b>。</div>
+      <div style="margin-top:12px"><label>DoH 服务路径</label>
+        <div id="doh-paths">${dohPaths.map(p=>dohPathRow(p)).join('')}</div>
+        <button type="button" class="ghost" onclick="addDoHPath()">+ 添加路径</button>
+      </div>
+      <div class="hint">四个协议可单独开关，关闭后仍保留地址。保存后自动重启监听器（不中断 Web 访问）。DoH 可同时提供多个路径，例如 <b>/dns-query</b> 和 <b>/dns-query/custom</b>。</div>
     </div>
     <div class="section"><h3>Web 管理后台</h3>
       <div class="form-row">
@@ -731,6 +738,10 @@ function upstreamRow(u){
   </div>`;
 }
 function addUpstream(){document.getElementById('upstreams').insertAdjacentHTML('beforeend',upstreamRow({protocol:'udp'}))}
+function dohPathRow(p){
+  return `<div class="path-row"><input class="doh-path" placeholder="/dns-query" value="${esc(p||'')}"><button type="button" class="danger" onclick="this.parentElement.remove()">删除</button></div>`;
+}
+function addDoHPath(){document.getElementById('doh-paths').insertAdjacentHTML('beforeend',dohPathRow(''))}
 async function saveConfig(btn){
   btn.disabled=true;btn.textContent='保存中…';
   try{
@@ -743,7 +754,13 @@ async function saveConfig(btn){
     const body={
       mode:$('#s-mode').value,upstreams:ups,
       timeout_seconds:parseInt($('#s-timeout').value)||5,
-      listeners:{udp:$('#s-udp').value.trim(),tcp:$('#s-tcp').value.trim(),dot:$('#s-dot').value.trim(),doh:$('#s-doh').value.trim()},
+      listeners:{
+        udp:$('#s-udp').value.trim(),udp_enabled:$('#s-udp-on').checked,
+        tcp:$('#s-tcp').value.trim(),tcp_enabled:$('#s-tcp-on').checked,
+        dot:$('#s-dot').value.trim(),dot_enabled:$('#s-dot-on').checked,
+        doh:$('#s-doh').value.trim(),doh_enabled:$('#s-doh-on').checked,
+        doh_paths:[...document.querySelectorAll('.doh-path')].map(i=>i.value.trim()).filter(Boolean),
+      },
       cache:{enabled:$('#s-cache').checked,min_ttl:parseInt($('#s-minttl').value)||30,max_ttl:parseInt($('#s-maxttl').value)||86400},
       log:{enabled:$('#s-log').checked,retention_days:parseInt($('#s-retention').value)||30},
       security:{block_any:$('#s-blockany').checked,force_cf_ech:$('#s-cfech').checked},

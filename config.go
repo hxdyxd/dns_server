@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/bcrypt"
@@ -30,10 +32,48 @@ type LogSettings struct {
 }
 
 type ListenerSettings struct {
-	UDP string `yaml:"udp" json:"udp"`
-	TCP string `yaml:"tcp" json:"tcp"`
-	DoT string `yaml:"dot" json:"dot"`
-	DoH string `yaml:"doh" json:"doh"`
+	UDP        string `yaml:"udp" json:"udp"`
+	UDPEnabled bool   `yaml:"udp_enabled" json:"udp_enabled"`
+	TCP        string `yaml:"tcp" json:"tcp"`
+	TCPEnabled bool   `yaml:"tcp_enabled" json:"tcp_enabled"`
+	DoT        string `yaml:"dot" json:"dot"`
+	DoTEnabled bool   `yaml:"dot_enabled" json:"dot_enabled"`
+	DoH        string `yaml:"doh" json:"doh"`
+	DoHEnabled bool   `yaml:"doh_enabled" json:"doh_enabled"`
+	// DoHPaths DoH 服务路径，可配置多个。缺省为 /dns-query。
+	DoHPaths []string `yaml:"doh_paths" json:"doh_paths"`
+}
+
+// Active 返回该协议是否应该监听，以及监听地址。
+func (l ListenerSettings) Active(proto string) (string, bool) {
+	switch proto {
+	case "udp":
+		return l.UDP, l.UDPEnabled && strings.TrimSpace(l.UDP) != ""
+	case "tcp":
+		return l.TCP, l.TCPEnabled && strings.TrimSpace(l.TCP) != ""
+	case "dot":
+		return l.DoT, l.DoTEnabled && strings.TrimSpace(l.DoT) != ""
+	case "doh":
+		return l.DoH, l.DoHEnabled && strings.TrimSpace(l.DoH) != ""
+	default:
+		return "", false
+	}
+}
+
+func (l ListenerSettings) sameAs(o ListenerSettings) bool {
+	if l.UDP != o.UDP || l.UDPEnabled != o.UDPEnabled ||
+		l.TCP != o.TCP || l.TCPEnabled != o.TCPEnabled ||
+		l.DoT != o.DoT || l.DoTEnabled != o.DoTEnabled ||
+		l.DoH != o.DoH || l.DoHEnabled != o.DoHEnabled ||
+		len(l.DoHPaths) != len(o.DoHPaths) {
+		return false
+	}
+	for i := range l.DoHPaths {
+		if l.DoHPaths[i] != o.DoHPaths[i] {
+			return false
+		}
+	}
+	return true
 }
 
 type TLSSettings struct {
@@ -86,13 +126,19 @@ func defaultConfig() *Config {
 			{Protocol: "doh", Address: "https://223.5.5.5/dns-query"},
 		},
 		TimeoutSec: 5,
-		Listeners:  ListenerSettings{UDP: ":53", TCP: ":53", DoT: ":853", DoH: ":8443"},
-		TLS:        TLSSettings{},
-		Cache:      CacheSettings{Enabled: true, MinTTL: 30, MaxTTL: 86400},
-		Log:        LogSettings{Enabled: true, RetentionDays: 30},
-		Security:   SecuritySettings{BlockAny: true},
-		Web:        WebSettings{Listen: ":8080", Username: "admin", PasswordHash: hashPassword("admin")},
-		Database:   "dns.db",
+		Listeners: ListenerSettings{
+			UDP: ":53", UDPEnabled: true,
+			TCP: ":53", TCPEnabled: true,
+			DoT: ":853", DoTEnabled: true,
+			DoH: ":8443", DoHEnabled: true,
+			DoHPaths: []string{"/dns-query"},
+		},
+		TLS:      TLSSettings{},
+		Cache:    CacheSettings{Enabled: true, MinTTL: 30, MaxTTL: 86400},
+		Log:      LogSettings{Enabled: true, RetentionDays: 30},
+		Security: SecuritySettings{BlockAny: true},
+		Web:      WebSettings{Listen: ":8080", Username: "admin", PasswordHash: hashPassword("admin")},
+		Database: "dns.db",
 	}
 }
 
@@ -139,7 +185,73 @@ func (c *Config) Validate() error {
 	if c.Web.PasswordHash == "" {
 		c.Web.PasswordHash = hashPassword("admin")
 	}
+	if err := c.normalizeListeners(); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (c *Config) normalizeListeners() error {
+	check := func(name string, enabled bool, addr string) error {
+		if enabled && strings.TrimSpace(addr) == "" {
+			return fmt.Errorf("已启用 %s 监听，但地址为空", name)
+		}
+		return nil
+	}
+	if err := check("UDP", c.Listeners.UDPEnabled, c.Listeners.UDP); err != nil {
+		return err
+	}
+	if err := check("TCP", c.Listeners.TCPEnabled, c.Listeners.TCP); err != nil {
+		return err
+	}
+	if err := check("DoT", c.Listeners.DoTEnabled, c.Listeners.DoT); err != nil {
+		return err
+	}
+	if err := check("DoH", c.Listeners.DoHEnabled, c.Listeners.DoH); err != nil {
+		return err
+	}
+	if c.Listeners.DoHPaths == nil {
+		c.Listeners.DoHPaths = []string{"/dns-query"}
+	}
+	seen := map[string]bool{}
+	var paths []string
+	for _, raw := range c.Listeners.DoHPaths {
+		p, err := normalizeDoHPath(raw)
+		if err != nil {
+			return err
+		}
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	if len(paths) == 0 {
+		if c.Listeners.DoHEnabled {
+			return fmt.Errorf("启用 DoH 时至少需要一个服务路径")
+		}
+		paths = []string{"/dns-query"}
+	}
+	c.Listeners.DoHPaths = paths
+	return nil
+}
+
+func normalizeDoHPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(p, " ?#") || strings.Contains(p, "..") {
+		return "", fmt.Errorf("DoH 路径无效: %s", raw)
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	p = path.Clean(p)
+	if p == "/" || p == "." || !strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("DoH 路径无效: %s", raw)
+	}
+	return p, nil
 }
 
 // Save 原子化写盘

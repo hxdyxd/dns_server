@@ -83,9 +83,10 @@ func (r *SecRing) Sum() int64 {
 
 // ListenerInfo 监听器状态
 type ListenerInfo struct {
-	Proto  string `json:"proto"`
-	Addr   string `json:"addr"`
-	Status string `json:"status"`
+	Proto  string   `json:"proto"`
+	Addr   string   `json:"addr"`
+	Paths  []string `json:"paths,omitempty"`
+	Status string   `json:"status"`
 }
 
 // DNSServer DNS 服务器核心
@@ -447,17 +448,17 @@ func (s *DNSServer) RestartListeners() error {
 		proto, addr string
 	}
 	specs := []spec{}
-	if cfg.Listeners.UDP != "" {
-		specs = append(specs, spec{"udp", cfg.Listeners.UDP})
+	if addr, ok := cfg.Listeners.Active("udp"); ok {
+		specs = append(specs, spec{"udp", addr})
 	}
-	if cfg.Listeners.TCP != "" {
-		specs = append(specs, spec{"tcp", cfg.Listeners.TCP})
+	if addr, ok := cfg.Listeners.Active("tcp"); ok {
+		specs = append(specs, spec{"tcp", addr})
 	}
-	if cfg.Listeners.DoT != "" {
-		specs = append(specs, spec{"dot", cfg.Listeners.DoT})
+	if addr, ok := cfg.Listeners.Active("dot"); ok {
+		specs = append(specs, spec{"dot", addr})
 	}
-	if cfg.Listeners.DoH != "" {
-		specs = append(specs, spec{"doh", cfg.Listeners.DoH})
+	if addr, ok := cfg.Listeners.Active("doh"); ok {
+		specs = append(specs, spec{"doh", addr})
 	}
 
 	var errs []string
@@ -504,7 +505,13 @@ func (s *DNSServer) RestartListeners() error {
 			s.dnsSrvs = append(s.dnsSrvs, srv)
 		case "doh":
 			mux := http.NewServeMux()
-			mux.HandleFunc("/dns-query", s.dohHandler)
+			paths := cfg.Listeners.DoHPaths
+			if len(paths) == 0 {
+				paths = []string{"/dns-query"}
+			}
+			for _, p := range paths {
+				mux.HandleFunc(p, s.dohHandler)
+			}
 			hs := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 			ln, err := tls.Listen("tcp", sp.addr, tlsCfg)
 			if err != nil {
@@ -518,7 +525,11 @@ func (s *DNSServer) RestartListeners() error {
 			}()
 			s.dohSrv = hs
 		}
-		s.listeners = append(s.listeners, ListenerInfo{Proto: sp.proto, Addr: sp.addr, Status: "running"})
+		info := ListenerInfo{Proto: sp.proto, Addr: sp.addr, Status: "running"}
+		if sp.proto == "doh" {
+			info.Paths = append([]string(nil), cfg.Listeners.DoHPaths...)
+		}
+		s.listeners = append(s.listeners, info)
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("部分监听器启动失败: %s", strings.Join(errs, "; "))

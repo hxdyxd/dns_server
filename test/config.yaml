@@ -3,9 +3,15 @@ upstreams: []
 timeout_seconds: 8
 listeners:
     udp: 127.0.0.1:5335
+    udp_enabled: true
     tcp: 127.0.0.1:5335
+    tcp_enabled: true
     dot: 127.0.0.1:5853
+    dot_enabled: true
     doh: 127.0.0.1:58443
+    doh_enabled: true
+    doh_paths:
+        - /dns-query
 tls:
     cert_file: ""
     key_file: ""
