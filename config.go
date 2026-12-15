@@ -47,6 +47,11 @@ type WebSettings struct {
 	PasswordHash string `yaml:"password_hash" json:"-"`
 }
 
+type SplitSettings struct {
+	CN       []Upstream `yaml:"cn" json:"cn"`             // 国内上游
+	Overseas []Upstream `yaml:"overseas" json:"overseas"` // 境外上游
+}
+
 type SecuritySettings struct {
 	// 屏蔽 ANY 查询（DNS 放大攻击防护，返回 REFUSED）
 	BlockAny bool `yaml:"block_any" json:"block_any"`
@@ -55,8 +60,9 @@ type SecuritySettings struct {
 }
 
 type Config struct {
-	Mode       string           `yaml:"mode" json:"mode"` // recursive | forward
+	Mode       string           `yaml:"mode" json:"mode"` // recursive | forward | split
 	Upstreams  []Upstream       `yaml:"upstreams" json:"upstreams"`
+	Split      SplitSettings    `yaml:"split" json:"split"`
 	TimeoutSec int              `yaml:"timeout_seconds" json:"timeout_seconds"`
 	Listeners  ListenerSettings `yaml:"listeners" json:"listeners"`
 	TLS        TLSSettings      `yaml:"tls" json:"tls"`
@@ -91,26 +97,36 @@ func defaultConfig() *Config {
 		Cache:      CacheSettings{Enabled: true, MinTTL: 30, MaxTTL: 86400},
 		Log:        LogSettings{Enabled: true, RetentionDays: 30},
 		Security:   SecuritySettings{BlockAny: true},
-		Web:        WebSettings{Listen: ":8080", Username: "admin", PasswordHash: hashPassword("admin")},
-		Database:   "dns.db",
+		Split: SplitSettings{
+			CN: []Upstream{
+				{Protocol: "udp", Address: "223.5.5.5:53"},
+				{Protocol: "udp", Address: "119.29.29.29:53"},
+			},
+			Overseas: []Upstream{
+				{Protocol: "doh", Address: "https://1.1.1.1/dns-query"},
+				{Protocol: "doh", Address: "https://8.8.8.8/dns-query"},
+			},
+		},
+		Web:      WebSettings{Listen: ":8080", Username: "admin", PasswordHash: hashPassword("admin")},
+		Database: "dns.db",
 	}
 }
 
 // Validate 校验并修正配置
 func (c *Config) Validate() error {
-	if c.Mode != "recursive" && c.Mode != "forward" {
-		return fmt.Errorf("mode 必须为 recursive 或 forward")
+	switch c.Mode {
+	case "recursive", "forward", "split":
+	default:
+		return fmt.Errorf("mode 必须为 recursive、forward 或 split")
 	}
-	if c.Mode == "forward" && len(c.Upstreams) == 0 {
-		return fmt.Errorf("转发模式至少需要一个上游服务器")
+	if err := validateUpstreams(c.Upstreams, "转发模式", c.Mode == "forward"); err != nil {
+		return err
 	}
-	for i, u := range c.Upstreams {
-		if !validProtocols[u.Protocol] {
-			return fmt.Errorf("上游 #%d 协议无效: %s（支持 udp/tcp/dot/doh）", i+1, u.Protocol)
-		}
-		if u.Address == "" {
-			return fmt.Errorf("上游 #%d 地址为空", i+1)
-		}
+	if err := validateUpstreams(c.Split.CN, "分流模式的国内上游", c.Mode == "split"); err != nil {
+		return err
+	}
+	if err := validateUpstreams(c.Split.Overseas, "分流模式的境外上游", c.Mode == "split"); err != nil {
+		return err
 	}
 	if c.TimeoutSec < 1 {
 		c.TimeoutSec = 3
@@ -138,6 +154,21 @@ func (c *Config) Validate() error {
 	}
 	if c.Web.PasswordHash == "" {
 		c.Web.PasswordHash = hashPassword("admin")
+	}
+	return nil
+}
+
+func validateUpstreams(ups []Upstream, what string, required bool) error {
+	if required && len(ups) == 0 {
+		return fmt.Errorf("%s至少需要一个上游服务器", what)
+	}
+	for i, u := range ups {
+		if !validProtocols[u.Protocol] {
+			return fmt.Errorf("%s #%d 协议无效: %s（支持 udp/tcp/dot/doh）", what, i+1, u.Protocol)
+		}
+		if u.Address == "" {
+			return fmt.Errorf("%s #%d 地址为空", what, i+1)
+		}
 	}
 	return nil
 }

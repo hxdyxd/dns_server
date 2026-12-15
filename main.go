@@ -16,7 +16,7 @@ import (
 //go:embed webui/index.html
 var indexHTML []byte
 
-var version = "1.1.0"
+var version = "1.2.0"
 
 func main() {
 	configPath := flag.String("c", "config.yaml", "配置文件路径")

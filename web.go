@@ -33,9 +33,9 @@ type WebServer struct {
 	fails    map[string]int
 	lockTill map[string]time.Time
 
-	srvMu  sync.Mutex
-	srv    *http.Server
-	ln     net.Listener
+	srvMu     sync.Mutex
+	srv       *http.Server
+	ln        net.Listener
 	restartCh chan string // 新监听地址
 }
 
@@ -353,26 +353,26 @@ func (w *WebServer) handleDashboard(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	jsonOK(rw, map[string]interface{}{
-		"version":        version,
-		"mode":           cfg.Mode,
-		"uptime_seconds": int64(time.Since(st.Start).Seconds()),
-		"rate_60s":       st.rate.Sum(),
-		"total_queries":  total,
-		"cache_hits":     hits,
-		"hit_rate":       hitRate,
-		"failures":       st.Fail.Load(),
-		"blocked_any":    st.Blocked.Load(),
-		"queries_24h":    w.w24h(),
-		"avg_ms_5m":      avgMs(w5),
+		"version":          version,
+		"mode":             cfg.Mode,
+		"uptime_seconds":   int64(time.Since(st.Start).Seconds()),
+		"rate_60s":         st.rate.Sum(),
+		"total_queries":    total,
+		"cache_hits":       hits,
+		"hit_rate":         hitRate,
+		"failures":         st.Fail.Load(),
+		"blocked_any":      st.Blocked.Load(),
+		"queries_24h":      w.w24h(),
+		"avg_ms_5m":        avgMs(w5),
 		"servfail_rate_5m": servfailRate,
-		"clients_1h":     clients1h,
+		"clients_1h":       clients1h,
 		"by_proto": map[string]int64{
 			"udp": st.UDP.Load(), "tcp": st.TCP.Load(),
 			"dot": st.DoT.Load(), "doh": st.DoH.Load(),
 		},
-		"listeners":   w.dnssrv.Listeners(),
-		"alerts":      w.buildAlerts(cfg, st, w5, w60, dbSize),
-		"live":        live,
+		"listeners": w.dnssrv.Listeners(),
+		"alerts":    w.buildAlerts(cfg, st, w5, w60, dbSize),
+		"live":      live,
 		"system": map[string]interface{}{
 			"mem_alloc":  ms.Alloc,
 			"mem_sys":    ms.Sys,
@@ -571,6 +571,7 @@ func (w *WebServer) handleConfig(rw http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Mode        string           `json:"mode"`
 			Upstreams   []Upstream       `json:"upstreams"`
+			Split       *SplitSettings   `json:"split"`
 			TimeoutSec  int              `json:"timeout_seconds"`
 			Listeners   ListenerSettings `json:"listeners"`
 			Cache       CacheSettings    `json:"cache"`
@@ -588,6 +589,9 @@ func (w *WebServer) handleConfig(rw http.ResponseWriter, r *http.Request) {
 		if err := w.rt.Update(func(c *Config) error {
 			c.Mode = body.Mode
 			c.Upstreams = body.Upstreams
+			if body.Split != nil {
+				c.Split = *body.Split
+			}
 			c.TimeoutSec = body.TimeoutSec
 			if body.Listeners != (ListenerSettings{}) {
 				dnsListenersChanged = body.Listeners != old.Listeners
