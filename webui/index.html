@@ -386,7 +386,7 @@ async function loadTimeline(){
 }
 function paintDash(d){
   const set=(id,html)=>{const el=$(id);if(el)el.innerHTML=html};
-  set('#chip-mode',`<span class="dot" style="background:${d.mode==='recursive'?'#a78bfa':'#34d399'};box-shadow:0 0 8px ${d.mode==='recursive'?'#a78bfa':'#34d399'}"></span>模式：<b>${d.mode==='recursive'?'递归解析':'转发'}</b>`);
+  set('#chip-mode',`<span class="dot" style="background:${modeColor(d.mode)};box-shadow:0 0 8px ${modeColor(d.mode)}"></span>模式：<b>${modeLabel(d.mode)}</b>`);
   set('#chip-listeners',d.listeners.filter(l=>l.status==='running').length+' / '+d.listeners.length);
   set('#chip-uptime',fmtUptime(d.uptime_seconds));
   set('#chip-ver','v'+d.version);
@@ -645,6 +645,8 @@ function toggleDetail(id){state.detailId=state.detailId===id?null:id;loadLogs()}
 async function renderSettings(m){
   const c=await api('/api/config');
   const ups=(c.upstreams&&c.upstreams.length?c.upstreams:[{protocol:'udp',address:''}]).map(u=>upstreamRow(u)).join('');
+  const cn=(c.split&&c.split.cn&&c.split.cn.length?c.split.cn:[{protocol:'udp',address:''}]).map(u=>upstreamRow(u)).join('');
+  const ov=(c.split&&c.split.overseas&&c.split.overseas.length?c.split.overseas:[{protocol:'doh',address:''}]).map(u=>upstreamRow(u)).join('');
   m.innerHTML=`<div class="pagehead"><h2>系统设置</h2></div>
   <div class="panel">
     <div class="section"><h3>解析模式</h3>
@@ -652,16 +654,27 @@ async function renderSettings(m){
         <div><label>工作模式</label>
           <select id="s-mode">
             <option value="forward" ${c.mode==='forward'?'selected':''}>转发模式（使用上游服务器）</option>
+            <option value="split" ${c.mode==='split'?'selected':''}>分流模式（国内 / 境外各自的上游）</option>
             <option value="recursive" ${c.mode==='recursive'?'selected':''}>递归模式（从根服务器迭代解析）</option>
           </select></div>
         <div><label>上游查询超时（秒）</label><input id="s-timeout" type="number" min="1" max="30" value="${c.timeout_seconds}"></div>
       </div>
-      <div class="hint">递归模式无需上游，直接从根服务器开始迭代解析；转发模式按顺序尝试以下上游。</div>
+      <div class="hint">转发模式按顺序尝试下面的「转发上游」。分流模式不使用那份列表，而是同时查询自己的国内上游和境外上游，按返回地址是否在境内决定采用哪一边，不维护域名列表。递归模式不需要上游。</div>
     </div>
     <div class="section"><h3>上游服务器（转发模式）</h3>
       <div id="upstreams">${ups}</div>
-      <button class="ghost" onclick="addUpstream()">+ 添加上游</button>
+      <button class="ghost" onclick="addUpstream('upstreams')">+ 添加上游</button>
       <div class="hint">协议支持 UDP / TCP / DoT / DoH。地址格式：UDP/TCP/DoT 填 host:port（如 1.1.1.1:53、1.1.1.1:853），DoH 填完整 URL（如 https://cloudflare-dns.com/dns-query）。</div>
+    </div>
+    <div class="section"><h3>国内上游（分流模式）</h3>
+      <div id="split-cn">${cn}</div>
+      <button class="ghost" onclick="addUpstream('split-cn')">+ 添加国内上游</button>
+      <div class="hint">给大陆域名用。建议填阿里 DNS、DNSPod 或运营商 DNS。组内按顺序容错，传输失败或 SERVFAIL 才换下一个。</div>
+    </div>
+    <div class="section"><h3>境外上游（分流模式）</h3>
+      <div id="split-ov">${ov}</div>
+      <button class="ghost" onclick="addUpstream('split-ov')">+ 添加境外上游</button>
+      <div class="hint">给境外域名用。建议走 CMHK 出口的 DoH/DoT，例如 1.1.1.1、8.8.8.8。和国内上游同时查询：国内结果是境内地址就立即采用；国内返回境外地址或失败时采用境外的境外地址；境外如果只返回境内地址则丢弃。</div>
     </div>
     <div class="section"><h3>安全防护</h3>
       <div class="form-row">
@@ -730,18 +743,24 @@ function upstreamRow(u){
     <button class="danger" onclick="this.parentElement.remove()">删除</button>
   </div>`;
 }
-function addUpstream(){document.getElementById('upstreams').insertAdjacentHTML('beforeend',upstreamRow({protocol:'udp'}))}
+function addUpstream(id){document.getElementById(id).insertAdjacentHTML('beforeend',upstreamRow({protocol:id==='split-ov'?'doh':'udp'}))}
+function collectUps(id){
+  return [...document.querySelectorAll('#'+id+' .upstream-row')].map(r=>({
+    protocol:r.querySelector('.up-proto').value,
+    address:r.querySelector('.up-addr').value.trim(),
+    tls_server_name:r.querySelector('.up-tlsname').value.trim(),
+    insecure:r.querySelector('.up-insecure').checked
+  })).filter(u=>u.address);
+}
+function modeLabel(mode){return mode==='recursive'?'递归解析':(mode==='split'?'分流':'转发')}
+function modeColor(mode){return mode==='recursive'?'#a78bfa':(mode==='split'?'#f59e0b':'#34d399')}
 async function saveConfig(btn){
   btn.disabled=true;btn.textContent='保存中…';
   try{
-    const ups=[...document.querySelectorAll('.upstream-row')].map(r=>({
-      protocol:r.querySelector('.up-proto').value,
-      address:r.querySelector('.up-addr').value.trim(),
-      tls_server_name:r.querySelector('.up-tlsname').value.trim(),
-      insecure:r.querySelector('.up-insecure').checked
-    })).filter(u=>u.address);
     const body={
-      mode:$('#s-mode').value,upstreams:ups,
+      mode:$('#s-mode').value,
+      upstreams:collectUps('upstreams'),
+      split:{cn:collectUps('split-cn'),overseas:collectUps('split-ov')},
       timeout_seconds:parseInt($('#s-timeout').value)||5,
       listeners:{udp:$('#s-udp').value.trim(),tcp:$('#s-tcp').value.trim(),dot:$('#s-dot').value.trim(),doh:$('#s-doh').value.trim()},
       cache:{enabled:$('#s-cache').checked,min_ttl:parseInt($('#s-minttl').value)||30,max_ttl:parseInt($('#s-maxttl').value)||86400},

@@ -19,9 +19,9 @@ import (
 
 // Resolver 递归解析器 / 上游转发器
 type Resolver struct {
-	rt         *Runtime
-	httpMu     sync.Mutex
-	httpClis   map[string]*http.Client // DoH 上游连接池
+	rt       *Runtime
+	httpMu   sync.Mutex
+	httpClis map[string]*http.Client // DoH 上游连接池
 }
 
 func NewResolver(rt *Runtime) *Resolver {
@@ -31,10 +31,14 @@ func NewResolver(rt *Runtime) *Resolver {
 // Resolve 解析请求，返回 (应答, 来源描述, 错误)
 func (r *Resolver) Resolve(ctx context.Context, req *dns.Msg) (*dns.Msg, string, error) {
 	cfg := r.rt.Config()
-	if cfg.Mode == "recursive" {
+	switch cfg.Mode {
+	case "recursive":
 		return r.resolveRecursive(ctx, req)
+	case "split":
+		return r.resolveSplit(ctx, cfg, req)
+	default:
+		return r.resolveForward(ctx, cfg, req)
 	}
-	return r.resolveForward(ctx, cfg, req)
 }
 
 /* ---------------- 转发模式 ---------------- */
@@ -45,21 +49,12 @@ func (r *Resolver) resolveForward(ctx context.Context, cfg *Config, req *dns.Msg
 	if q.IsEdns0() == nil {
 		q.SetEdns0(1232, false)
 	}
-	var lastErr error = fmt.Errorf("无可用上游")
-	for _, up := range cfg.Upstreams {
-		timeout := time.Duration(cfg.TimeoutSec) * time.Second
-		resp, err := r.exchangeUpstream(ctx, up, q, timeout)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if resp == nil || !resp.Response {
-			lastErr = fmt.Errorf("上游 %s://%s 返回无效应答", up.Protocol, up.Address)
-			continue
-		}
-		return resp, fmt.Sprintf("forward:%s://%s", up.Protocol, up.Address), nil
+	timeout := time.Duration(cfg.TimeoutSec) * time.Second
+	resp, label, err := r.forwardList(ctx, cfg.Upstreams, q, timeout, false)
+	if err != nil {
+		return nil, "", fmt.Errorf("所有上游均失败: %w", err)
 	}
-	return nil, "", fmt.Errorf("所有上游均失败: %w", lastErr)
+	return resp, "forward:" + label, nil
 }
 
 func (r *Resolver) exchangeUpstream(ctx context.Context, up Upstream, req *dns.Msg, timeout time.Duration) (*dns.Msg, error) {
