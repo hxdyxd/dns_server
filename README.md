@@ -79,3 +79,7 @@ go run ./cmd/dnstest doh https://127.0.0.1:8444/dns-query example.com
 | 都失败 | 都失败 | SERVFAIL |
 
 A / AAAA 以外的类型没有地址可判断，国内有结果就用国内。组内上游仍按顺序容错，传输失败以及 SERVFAIL / REFUSED 才换下一个。
+
+## 许可证
+
+本项目采用 MIT + NO CLAUDE License（MITNC-1.0），见 [LICENSE](LICENSE)。
